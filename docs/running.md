@@ -9,6 +9,51 @@ them, and runs the game with its own gamecore in place of the retail one. Option
 build/host64 --game <FINAL FANTASY XI folder> [options]
 ```
 
+## Steam playtime prototype (Windows)
+
+Opt-in experiment for the Steam NA edition of FFXI (App ID `230330`). Run Steam as the
+same Windows user, signed into an account that owns that edition. Set these variables in
+the terminal that launches `host64`:
+
+```powershell
+$env:FFXI_STEAM_APP_ID = '230330'
+$env:FFXI_STEAM_API = 'C:\path\to\steam_api64.dll'
+.\build\host64.exe --steam-probe 130
+```
+
+`FFXI_STEAM_API` is the absolute path to a trusted, locally installed 64-bit Steamworks
+API DLL. The project does not include or download it. The DLL needs the public flat
+SteamApps v008 and SteamUtils v010 or v011 exports; incompatible libraries report an error.
+
+The probe runs inside `host64` for 1–300 seconds, without opening or signing into the game,
+then disconnects. It verifies the App ID and ownership and pumps Steam callbacks. Check
+FFXI's running status in Steam, then compare its playtime after the probe exits. The probe
+itself can add playtime; it does not prove that a game session was played.
+
+With the same variables, launch `host64 --game ...` normally to keep Steam connected
+through the sign-in screen and game. Missing Steam or failed initialization logs an error
+and lets the game continue. Normal exit shuts down the Steam API. This tracks process
+time, including the sign-in screen, rather than time logged into a character.
+
+For an installed launcher, place `xi-steam.ini` beside the custom `host64.exe`:
+
+```ini
+[Steam]
+AppId=230330
+ApiLibrary=C:\path\to\steam_api64.dll
+```
+
+Environment variables override these settings. The file is read from the executable's
+folder, regardless of the launcher's working directory. In the launcher's **Settings >
+Advanced > Game program (host64)**, select that executable. A custom host stays on its
+built runtime version; rebuild it with the Steam changes to adopt future client updates.
+Clear the Game program field to return to the launcher's managed client.
+
+Remove the INI file and unset `FFXI_STEAM_APP_ID` (or set it to `0`) to disable the
+experiment. Other platforms currently use no-op implementations.
+No Steam launch settings or `steam_appid.txt` are
+changed, and the installed PlayOnline viewer is not launched.
+
 ## The sign-in screen
 
 Without a way in on its command line (`--session`, `--pol-status stdio`, or `--user` with a

@@ -131,6 +131,7 @@
 #include "ui/vicons.h"
 #include "cexi.h"
 #include "discord.h"
+#include "steam.h"
 #include "frame.h"
 #include "frametrace.h"
 #include "addons/addons.h"
@@ -1849,6 +1850,7 @@ static void present_hook(void)
 	if (g_addons_on)
 		addons_frame();
 	discord_frame();
+	xi_steam_frame();
 	watermark_frame();
 #ifdef FFXI_WII
 	heap_log_frame();
@@ -2211,6 +2213,8 @@ static char *user_fallback(const char *host_game, const char *data_dir)
 
 int main(int argc, char **argv)
 {
+	if (argc == 3 && !strcmp(argv[1], "--steam-probe"))
+		return xi_steam_probe(argv[2]);
 #ifdef FFXI_WII
 	xi_levers_boot();
 #endif
@@ -2571,8 +2575,10 @@ int main(int argc, char **argv)
 	}
 	if (!lsb.password)
 		lsb.password = getenv("FFXI_PASSWORD");
-	if (!addon_harness)
+	if (!addon_harness) {
 		discord_init(server_name);
+		xi_steam_init();
+	}
 	/*
 	 * A launcher's PlayOnline session with --server means a private
 	 * PlayOnline server, and the game's hosts go there too. Decide this
