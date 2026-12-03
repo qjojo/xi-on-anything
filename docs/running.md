@@ -17,13 +17,22 @@ the terminal that launches `host64`:
 
 ```powershell
 $env:FFXI_STEAM_APP_ID = '230330'
-$env:FFXI_STEAM_API = 'C:\path\to\steam_api64.dll'
 .\build\host64.exe --steam-probe 130
 ```
 
-`FFXI_STEAM_API` is the absolute path to a trusted, locally installed 64-bit Steamworks
-API DLL. The project does not include or download it. The DLL needs the public flat
-SteamApps v008 and SteamUtils v010 or v011 exports; incompatible libraries report an error.
+The host looks for `steam_api64.dll` beside its executable, then in installed games
+under Steam's registered install folder and additional libraries in
+`steamapps/libraryfolders.vdf`. It skips DLLs that cannot load or lack the required
+public flat SteamApps v008 and SteamUtils v010 or v011 exports. The selected path is
+logged. The project does not include or download Steam binaries.
+
+Discovery skips directory links and searches up to eight levels below each library's
+`steamapps/common` folder. It stops starting new searches after five seconds. If no
+compatible DLL is found, Steam tracking stays off and the game continues.
+
+To select a specific trusted DLL, set `FFXI_STEAM_API` to its absolute UTF-8 path.
+An explicit path takes precedence over discovery; an invalid override reports an error
+without falling back to a different DLL.
 
 The probe runs inside `host64` for 1–300 seconds, without opening or signing into the game,
 then disconnects. It verifies the App ID and ownership and pumps Steam callbacks. Check
@@ -40,9 +49,9 @@ For an installed launcher, place `xi-steam.ini` beside the custom `host64.exe`:
 ```ini
 [Steam]
 AppId=230330
-ApiLibrary=C:\path\to\steam_api64.dll
 ```
 
+Add `ApiLibrary=C:\path\to\steam_api64.dll` only to override discovery.
 Environment variables override these settings. The file is read from the executable's
 folder, regardless of the launcher's working directory. In the launcher's **Settings >
 Advanced > Game program (host64)**, select that executable. A custom host stays on its

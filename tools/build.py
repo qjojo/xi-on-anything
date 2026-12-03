@@ -387,7 +387,8 @@ HOST_BASE = ['runtime\\portable\\winapi\\user32.c', 'runtime\\portable\\winapi\\
              'host\\signin\\keychain.c', 'host\\appdefaults.c', 'runtime\\portable\\sampler_win.c',
              'runtime\\portable\\geometry\\geometry_hooks.c',
              'host\\frametrace.c', 'host\\pace.c']
-HOST_BASE += ['host\\steam.c', 'platforms\\windows\\steam_win.c']
+HOST_BASE += ['host\\steam.c', 'platforms\\windows\\steam_win.c',
+              'platforms\\windows\\steam_find.c']
 HOST_SOURCES = HOST_BASE + GFX_SOURCES
 # the sign-in screen's: stb_image
 HOST_INCLUDES = ['/I', 'third_party\\stb']

@@ -15,6 +15,7 @@
 #if defined(_WIN32) && !defined(FFXI_UWP)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "steam_find.h"
 
 static HMODULE api;
 static int active;
@@ -61,6 +62,38 @@ void xi_steam_shutdown(void)
 	shutdown_api = NULL;
 }
 
+static HMODULE load_api(const wchar_t *path)
+{
+	HMODULE module =
+		LoadLibraryExW(path, NULL,
+			       LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
+				       LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+	if (!module)
+		return NULL;
+	const char *required[] = {
+		"SteamAPI_SteamApps_v008",
+		"SteamAPI_ISteamApps_BIsSubscribedApp",
+		"SteamAPI_ISteamUtils_GetAppID",
+		"SteamAPI_RunCallbacks",
+		"SteamAPI_Shutdown",
+	};
+	int valid = (GetProcAddress(module, "SteamAPI_InitFlat") ||
+		     GetProcAddress(module, "SteamAPI_Init")) &&
+		    (GetProcAddress(module, "SteamAPI_SteamUtils_v011") ||
+		     GetProcAddress(module, "SteamAPI_SteamUtils_v010"));
+	for (size_t i = 0; i < sizeof required / sizeof *required; i++)
+		valid = valid && GetProcAddress(module, required[i]) != NULL;
+	if (!valid) {
+		FreeLibrary(module);
+		return NULL;
+	}
+	char utf8[32768];
+	if (WideCharToMultiByte(CP_UTF8, 0, path, -1, utf8, sizeof utf8, NULL,
+				NULL))
+		fprintf(stderr, "steam: API library: %s\n", utf8);
+	return module;
+}
+
 int xi_steam_init(void)
 {
 	if (active)
@@ -78,24 +111,25 @@ int xi_steam_init(void)
 	const char *path = steam_setting("FFXI_STEAM_API", L"ApiLibrary",
 					 configured_path,
 					 sizeof configured_path);
-	wchar_t wide[32768];
-	if (!path ||
-	    !((strlen(path) > 2 && path[1] == ':' &&
-	       (path[2] == '\\' || path[2] == '/')) ||
-	      (path[0] == '\\' && path[1] == '\\')) ||
-	    !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide,
-				 sizeof wide / sizeof *wide)) {
-		fprintf(stderr,
-			"steam: set FFXI_STEAM_API to an absolute UTF-8 path to steam_api64.dll\n");
-		return 0;
+	if (path && *path) {
+		wchar_t wide[32768];
+		if (!((strlen(path) > 2 && path[1] == ':' &&
+		       (path[2] == '\\' || path[2] == '/')) ||
+		      (path[0] == '\\' && path[1] == '\\')) ||
+		    !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path,
+					 -1, wide,
+					 sizeof wide / sizeof *wide)) {
+			fprintf(stderr,
+				"steam: FFXI_STEAM_API must be an absolute UTF-8 path\n");
+			return 0;
+		}
+		api = load_api(wide);
+	} else {
+		api = steam_find_api(load_api);
 	}
-	api = LoadLibraryExW(wide, NULL,
-			     LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
-				     LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
 	if (!api) {
 		fprintf(stderr,
-			"steam: cannot load API DLL (Windows error %lu)\n",
-			GetLastError());
+			"steam: no compatible API DLL found; set FFXI_STEAM_API to a trusted steam_api64.dll\n");
 		return 0;
 	}
 	int(__cdecl * init_flat)(char *) = (int(__cdecl *)(

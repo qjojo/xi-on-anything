@@ -39,7 +39,8 @@ class SteamTest(unittest.TestCase):
                             *sources, '-o', str(output)], cwd=ROOT, check=True)
 
         build(cls.runner, ['tests/tools/steam_driver.c',
-                           'platforms/windows/steam_win.c'])
+                           'platforms/windows/steam_win.c',
+                           'tests/tools/steam_find_test.c'])
         build(cls.stub, ['tests/tools/steam_driver.c', 'host/steam.c'],
               ['-DFFXI_UWP'])
         for name, flags in [('flat', []),
@@ -56,11 +57,17 @@ class SteamTest(unittest.TestCase):
         self.env = {key: value for key, value in os.environ.items()
                     if not key.startswith(('FFXI_STEAM_', 'XI_STEAM_TEST_'))}
         self.env['XI_STEAM_TEST_LOG'] = str(self.log)
+        self.discovery = tempfile.TemporaryDirectory(dir=self.folder)
+        self.addCleanup(self.discovery.cleanup)
+        self.steam = pathlib.Path(self.discovery.name) / 'Steam'
+        self.steam.mkdir()
+        self.env['XI_STEAM_TEST_ROOT'] = str(self.steam)
 
     def run_host(self, expected, args=(), runner=None):
         result = subprocess.run([str(runner or self.runner), *args],
                                 cwd=ROOT, env=self.env, capture_output=True,
-                                text=True, timeout=10, check=False)
+                                text=True, encoding='utf-8', timeout=10,
+                                check=False)
         self.assertEqual(expected, result.returncode, result.stderr)
         return result.stderr
 
@@ -102,6 +109,93 @@ class SteamTest(unittest.TestCase):
                 self.env['FFXI_STEAM_API'] = path
                 self.run_host(1)
                 self.assertEqual([], self.events())
+
+    def install_api(self, root, folder, library='flat'):
+        destination = root / 'steamapps/common' / folder / 'steam_api64.dll'
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(self.folder / (library + '.dll'), destination)
+        return destination
+
+    def test_discovery_beside_host(self):
+        self.env['FFXI_STEAM_APP_ID'] = '230330'
+        destination = self.folder / 'steam_api64.dll'
+        shutil.copyfile(self.folder / 'flat.dll', destination)
+        self.addCleanup(destination.unlink)
+        self.assertIn(str(destination), self.run_host(0))
+        self.assertEqual(['init', 'callbacks', 'shutdown'], self.events())
+
+    def test_discovery_skips_incompatible_library(self):
+        self.env['FFXI_STEAM_APP_ID'] = '230330'
+        self.install_api(self.steam, 'Game', 'missing')
+        selected = self.install_api(self.steam, 'Game/bin/win64', 'legacy')
+        self.assertIn(str(selected), self.run_host(0))
+        self.assertEqual(['init', 'callbacks', 'shutdown'], self.events())
+
+    def test_discovery_machine_registry(self):
+        self.env.update(FFXI_STEAM_APP_ID='230330', XI_STEAM_TEST_HKLM='1')
+        selected = self.install_api(self.steam, 'Game')
+        self.assertIn(str(selected), self.run_host(0))
+
+    def test_discovery_skips_unloadable_library(self):
+        self.env['FFXI_STEAM_APP_ID'] = '230330'
+        broken = self.install_api(self.steam, 'Game')
+        broken.write_bytes(b'not a Windows DLL')
+        selected = self.install_api(self.steam, 'Game/bin')
+        self.assertIn(str(selected), self.run_host(0))
+        self.assertEqual(['init', 'callbacks', 'shutdown'], self.events())
+
+    def test_discovery_skips_junctions(self):
+        # Junctions need no administrator rights, unlike Windows symlinks.
+        import _winapi  # pylint: disable=import-outside-toplevel
+        self.env['FFXI_STEAM_APP_ID'] = '230330'
+        other = pathlib.Path(self.discovery.name) / 'Other'
+        selected = self.install_api(other, 'Game')
+        common = self.steam / 'steamapps/common'
+        common.mkdir(parents=True)
+        _winapi.CreateJunction(str(selected.parent), str(common / 'linked'))
+        self.run_host(1)
+        self.assertEqual([], self.events())
+
+    def test_discovery_other_libraries(self):
+        self.env['FFXI_STEAM_APP_ID'] = '230330'
+        other = pathlib.Path(self.discovery.name) / 'Other library \u00e9'
+        selected = self.install_api(other, 'Game/bin')
+        steamapps = self.steam / 'steamapps'
+        steamapps.mkdir()
+        escaped = str(other).replace('\\', '\\\\')
+        for entry in ('"1" { "path" "' + escaped + '" "apps" { "1" "2" } }',
+                      '"1" "' + escaped + '"'):
+            with self.subTest(entry=entry):
+                self.log.unlink(missing_ok=True)
+                (steamapps / 'libraryfolders.vdf').write_text(
+                    '\ufeff"libraryfolders" { // library list\n' + entry + '}',
+                    encoding='utf-8')
+                self.assertIn(str(selected), self.run_host(0))
+                self.assertEqual(['init', 'callbacks', 'shutdown'],
+                                 self.events())
+
+    def test_discovery_does_not_override_explicit_path(self):
+        self.configure('missing')
+        self.install_api(self.steam, 'Game')
+        self.run_host(1)
+        self.assertEqual([], self.events())
+
+    def test_discovery_missing_or_malformed(self):
+        self.env['FFXI_STEAM_APP_ID'] = '230330'
+        steamapps = self.steam / 'steamapps'
+        steamapps.mkdir()
+        for content in ('', '"libraryfolders" { "1" { "path" "unfinished',
+                        '"libraryfolders" { "1" "relative" }'):
+            with self.subTest(content=content):
+                (steamapps / 'libraryfolders.vdf').write_text(content)
+                self.assertIn('no compatible API DLL', self.run_host(1))
+                self.assertEqual([], self.events())
+
+    def test_discovery_depth_limit(self):
+        self.env['FFXI_STEAM_APP_ID'] = '230330'
+        self.install_api(self.steam, '/'.join(['deep'] * 10))
+        self.run_host(1)
+        self.assertEqual([], self.events())
 
     def test_wrong_requested_app(self):
         self.configure()
