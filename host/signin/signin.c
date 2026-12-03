@@ -39,7 +39,6 @@
 #include "signin_pol.h"
 #endif
 #include "../discord.h"
-#include "../steam.h"
 #include "../ui/uidraw.h"
 #include "vfs.h"
 
@@ -2584,7 +2583,6 @@ int signin_run(const SigninSetup *setup, SigninResult *out)
 	for (int done = 0; !done;) {
 		build(u);
 		discord_signin_frame();
-		xi_steam_frame();
 #ifdef __SWITCH__
 		{
 			/*

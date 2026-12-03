@@ -17,11 +17,37 @@ static void record(const char *event)
 	}
 }
 
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
+{
+	(void)instance;
+	(void)reserved;
+	if (reason == DLL_PROCESS_ATTACH &&
+	    getenv("XI_STEAM_TEST_LOAD_MARKER")) {
+		FILE *file = fopen(getenv("XI_STEAM_TEST_LOAD_MARKER"), "w");
+		if (file) {
+			fprintf(file, "%lu", GetCurrentProcessId());
+			fclose(file);
+		}
+	}
+	return TRUE;
+}
+
+static void fail_at(const char *point)
+{
+	const char *mode = getenv("XI_STEAM_TEST_CRASH");
+	if (mode && !strcmp(mode, point))
+		TerminateProcess(GetCurrentProcess(), 91);
+	mode = getenv("XI_STEAM_TEST_HANG");
+	if (mode && !strcmp(mode, point))
+		Sleep(INFINITE);
+}
+
 static int initialize(void)
 {
 	char id[32];
 
 	record("init");
+	fail_at("init");
 	if (!GetEnvironmentVariableA("SteamAppId", id, sizeof(id)) ||
 	    strcmp(id, "230330"))
 		return 1;
@@ -47,11 +73,13 @@ __declspec(dllexport) int SteamAPI_InitFlat(char *error)
 #ifndef XI_STEAM_TEST_MISSING
 __declspec(dllexport) void SteamAPI_RunCallbacks(void)
 {
+	fail_at("callbacks");
 	record("callbacks");
 }
 
 __declspec(dllexport) void SteamAPI_Shutdown(void)
 {
+	fail_at("shutdown");
 	record("shutdown");
 }
 

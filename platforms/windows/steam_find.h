@@ -3,6 +3,6 @@
 
 #include <windows.h>
 
-HMODULE steam_find_api(HMODULE (*load)(const wchar_t *path));
+int steam_find_api(int (*load)(const wchar_t *path));
 
 #endif

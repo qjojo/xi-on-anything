@@ -1850,7 +1850,6 @@ static void present_hook(void)
 	if (g_addons_on)
 		addons_frame();
 	discord_frame();
-	xi_steam_frame();
 	watermark_frame();
 #ifdef FFXI_WII
 	heap_log_frame();
@@ -2213,6 +2212,8 @@ static char *user_fallback(const char *host_game, const char *data_dir)
 
 int main(int argc, char **argv)
 {
+	if (argc > 1 && !strcmp(argv[1], "--steam-helper"))
+		return xi_steam_helper(argc, argv);
 	if (argc == 3 && !strcmp(argv[1], "--steam-probe"))
 		return xi_steam_probe(argv[2]);
 #ifdef FFXI_WII

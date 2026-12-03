@@ -9,8 +9,11 @@ int xi_steam_init(void)
 	return 0;
 }
 
-void xi_steam_frame(void)
+int xi_steam_helper(int argc, char **argv)
 {
+	(void)argc;
+	(void)argv;
+	return 2;
 }
 
 void xi_steam_shutdown(void)

@@ -14,7 +14,7 @@
 #define STEAM_PATH_CAP 4096
 
 struct steam_search {
-	HMODULE (*load)(const wchar_t *);
+	int (*load)(const wchar_t *);
 	ULONGLONG deadline;
 	unsigned int remaining;
 };
@@ -36,8 +36,8 @@ static int append_path(wchar_t *out, const wchar_t *dir, const wchar_t *name)
 	return 1;
 }
 
-static HMODULE find_in_dir(const wchar_t *dir, unsigned int depth,
-			   struct steam_search *search)
+static int find_in_dir(const wchar_t *dir, unsigned int depth,
+		       struct steam_search *search)
 {
 	wchar_t path[STEAM_PATH_CAP];
 	DWORD attrs = GetFileAttributesW(dir);
@@ -45,25 +45,25 @@ static HMODULE find_in_dir(const wchar_t *dir, unsigned int depth,
 	    attrs == INVALID_FILE_ATTRIBUTES ||
 	    !(attrs & FILE_ATTRIBUTE_DIRECTORY) ||
 	    (attrs & FILE_ATTRIBUTE_REPARSE_POINT))
-		return NULL;
+		return 0;
 	--search->remaining;
 	if (!append_path(path, dir, L"steam_api64.dll"))
-		return NULL;
+		return 0;
 	attrs = GetFileAttributesW(path);
 	if (attrs != INVALID_FILE_ATTRIBUTES &&
 	    !(attrs &
 	      (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
-		HMODULE module = search->load(path);
+		int module = search->load(path);
 		if (module)
 			return module;
 	}
 	if (!depth || !append_path(path, dir, L"*"))
-		return NULL;
+		return 0;
 	WIN32_FIND_DATAW entry;
 	HANDLE handle = FindFirstFileW(path, &entry);
 	if (handle == INVALID_HANDLE_VALUE)
-		return NULL;
-	HMODULE module = NULL;
+		return 0;
+	int module = 0;
 	do {
 		if (!search->remaining || GetTickCount64() >= search->deadline)
 			break;
@@ -80,13 +80,13 @@ static HMODULE find_in_dir(const wchar_t *dir, unsigned int depth,
 	return module;
 }
 
-static HMODULE find_in_library(const wchar_t *root, struct steam_search *search)
+static int find_in_library(const wchar_t *root, struct steam_search *search)
 {
 	wchar_t common[STEAM_PATH_CAP];
 	search->remaining = 100000;
 	if (!absolute_path(root) ||
 	    !append_path(common, root, L"steamapps\\common"))
-		return NULL;
+		return 0;
 	return find_in_dir(common, 8, search);
 }
 
@@ -128,20 +128,20 @@ static int next_token(char **cursor, char *out, size_t capacity)
 	return 's';
 }
 
-static HMODULE find_other_libraries(const wchar_t *root,
-				    struct steam_search *search)
+static int find_other_libraries(const wchar_t *root,
+				struct steam_search *search)
 {
 	wchar_t path[STEAM_PATH_CAP];
 	if (!append_path(path, root, L"steamapps\\libraryfolders.vdf"))
-		return NULL;
+		return 0;
 	FILE *file = _wfopen(path, L"rb");
 	if (!file)
-		return NULL;
+		return 0;
 	/* Bound both parsing and directory walks on malformed library files. */
 	char *data = malloc(1024 * 1024 + 1);
 	if (!data) {
 		fclose(file);
-		return NULL;
+		return 0;
 	}
 	size_t size = fread(data, 1, 1024 * 1024, file);
 	int complete = !ferror(file) && fgetc(file) == EOF;
@@ -153,7 +153,7 @@ static HMODULE find_other_libraries(const wchar_t *root,
 	char key[STEAM_PATH_CAP], value[STEAM_PATH_CAP];
 	int depth = 0, token;
 	unsigned int libraries = 0;
-	HMODULE module = NULL;
+	int module = 0;
 	while (complete && !module && libraries < 32 &&
 	       GetTickCount64() < search->deadline &&
 	       (token = next_token(&cursor, key, sizeof key))) {
@@ -188,7 +188,7 @@ static HMODULE find_other_libraries(const wchar_t *root,
 	return module;
 }
 
-HMODULE steam_find_api(HMODULE (*load)(const wchar_t *))
+int steam_find_api(int (*load)(const wchar_t *))
 {
 	struct steam_search search = {
 		.load = load,
@@ -201,7 +201,7 @@ HMODULE steam_find_api(HMODULE (*load)(const wchar_t *))
 		wchar_t *name = wcsrchr(root, L'\\');
 		if (name) {
 			*name = 0;
-			HMODULE module = find_in_dir(root, 0, &search);
+			int module = find_in_dir(root, 0, &search);
 			if (module)
 				return module;
 		}
@@ -218,8 +218,8 @@ HMODULE steam_find_api(HMODULE (*load)(const wchar_t *))
 				      NULL, root, &bytes);
 	}
 	if (status != ERROR_SUCCESS || !absolute_path(root))
-		return NULL;
-	HMODULE module = find_in_library(root, &search);
+		return 0;
+	int module = find_in_library(root, &search);
 	return module ? module : find_other_libraries(root, &search);
 }
 #endif

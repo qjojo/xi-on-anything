@@ -16,16 +16,18 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include "steam_find.h"
+#include "steam_verify.h"
+#include "steam_process.h"
 
 static HMODULE api;
 static int active;
-static ULONGLONG next_callbacks;
+static struct steam_file selected;
 static void(__cdecl *run_callbacks)(void);
 static void(__cdecl *shutdown_api)(void);
 
 /* Launcher starts can use settings beside the executable. */
-static const char *steam_setting(const char *env, const wchar_t *key,
-				 char *value, int capacity)
+const char *steam_setting(const char *env, const wchar_t *key, char *value,
+			  int capacity)
 {
 	const char *override = getenv(env);
 	if (override)
@@ -48,7 +50,7 @@ static const char *steam_setting(const char *env, const wchar_t *key,
 	return value;
 }
 
-void xi_steam_shutdown(void)
+static void disconnect_api(void)
 {
 	if (active) {
 		active = 0;
@@ -58,43 +60,26 @@ void xi_steam_shutdown(void)
 	if (api)
 		FreeLibrary(api);
 	api = NULL;
+	steam_verify_close(&selected);
 	run_callbacks = NULL;
 	shutdown_api = NULL;
 }
 
-static HMODULE load_api(const wchar_t *path)
+static int consider_api(const wchar_t *path)
 {
-	HMODULE module =
-		LoadLibraryExW(path, NULL,
-			       LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
-				       LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-	if (!module)
-		return NULL;
-	const char *required[] = {
-		"SteamAPI_SteamApps_v008",
-		"SteamAPI_ISteamApps_BIsSubscribedApp",
-		"SteamAPI_ISteamUtils_GetAppID",
-		"SteamAPI_RunCallbacks",
-		"SteamAPI_Shutdown",
-	};
-	int valid = (GetProcAddress(module, "SteamAPI_InitFlat") ||
-		     GetProcAddress(module, "SteamAPI_Init")) &&
-		    (GetProcAddress(module, "SteamAPI_SteamUtils_v011") ||
-		     GetProcAddress(module, "SteamAPI_SteamUtils_v010"));
-	for (size_t i = 0; i < sizeof required / sizeof *required; i++)
-		valid = valid && GetProcAddress(module, required[i]) != NULL;
-	if (!valid) {
-		FreeLibrary(module);
-		return NULL;
+	struct steam_file candidate;
+	if (!steam_verify_open(path, &candidate))
+		return 0;
+	if (!selected.file || candidate.rank < selected.rank) {
+		steam_verify_close(&selected);
+		selected = candidate;
+	} else {
+		steam_verify_close(&candidate);
 	}
-	char utf8[32768];
-	if (WideCharToMultiByte(CP_UTF8, 0, path, -1, utf8, sizeof utf8, NULL,
-				NULL))
-		fprintf(stderr, "steam: API library: %s\n", utf8);
-	return module;
+	return selected.rank == 0;
 }
 
-int xi_steam_init(void)
+static int connect_api(void)
 {
 	if (active)
 		return 1;
@@ -123,15 +108,28 @@ int xi_steam_init(void)
 				"steam: FFXI_STEAM_API must be an absolute UTF-8 path\n");
 			return 0;
 		}
-		api = load_api(wide);
+		consider_api(wide);
 	} else {
-		api = steam_find_api(load_api);
+		if (!steam_cache_find(&selected))
+			steam_find_api(consider_api);
 	}
-	if (!api) {
+	if (!selected.file || !steam_cache_store(&selected)) {
 		fprintf(stderr,
-			"steam: no compatible API DLL found; set FFXI_STEAM_API to a trusted steam_api64.dll\n");
+			"steam: no approved API DLL available; tracking disabled\n");
+		disconnect_api();
 		return 0;
 	}
+	/* No candidate code runs until its full file hash has been accepted. */
+	api = LoadLibraryExW(selected.path, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+	if (!api) {
+		fprintf(stderr, "steam: verified API DLL could not load\n");
+		disconnect_api();
+		return 0;
+	}
+	char utf8[32768];
+	if (WideCharToMultiByte(CP_UTF8, 0, selected.path, -1, utf8,
+				sizeof utf8, NULL, NULL))
+		fprintf(stderr, "steam: verified API library: %s\n", utf8);
 	int(__cdecl * init_flat)(char *) = (int(__cdecl *)(
 		char *))GetProcAddress(api, "SteamAPI_InitFlat");
 	bool(__cdecl * init_legacy)(void) =
@@ -157,7 +155,7 @@ int xi_steam_init(void)
 	    !subscribed || !get_app_id || !run_callbacks || !shutdown_api) {
 		fprintf(stderr,
 			"steam: API DLL lacks required public flat exports\n");
-		xi_steam_shutdown();
+		disconnect_api();
 		return 0;
 	}
 	/*
@@ -169,7 +167,7 @@ int xi_steam_init(void)
 		fprintf(stderr,
 			"steam: cannot set process App ID (Windows error %lu)\n",
 			GetLastError());
-		xi_steam_shutdown();
+		disconnect_api();
 		return 0;
 	}
 	char error[1024] = { 0 }; /* SteamErrMsg */
@@ -178,7 +176,7 @@ int xi_steam_init(void)
 		fprintf(stderr,
 			"steam: initialization failed%s%s; Steam must run as the same user and own FFXI\n",
 			error[0] ? ": " : "", error);
-		xi_steam_shutdown();
+		disconnect_api();
 		return 0;
 	}
 	active = 1;
@@ -189,15 +187,9 @@ int xi_steam_init(void)
 		fprintf(stderr,
 			"steam: rejected session (App ID %u; FFXI ownership required)\n",
 			actual);
-		xi_steam_shutdown();
+		disconnect_api();
 		return 0;
 	}
-	if (atexit(xi_steam_shutdown)) {
-		fprintf(stderr, "steam: cannot register shutdown\n");
-		xi_steam_shutdown();
-		return 0;
-	}
-	next_callbacks = 0;
 	fprintf(stderr,
 		"steam: connected; App ID %u, FFXI ownership verified, PID %lu\n",
 		actual, GetCurrentProcessId());
@@ -205,34 +197,40 @@ int xi_steam_init(void)
 	return 1;
 }
 
-void xi_steam_frame(void)
+int xi_steam_helper(int argc, char **argv)
 {
-	if (active && GetTickCount64() >= next_callbacks) {
-		next_callbacks = GetTickCount64() + 250;
-		run_callbacks();
-	}
-}
-
-int xi_steam_probe(const char *seconds)
-{
-	char *end;
-	long duration = strtol(seconds, &end, 10);
-	if (!*seconds || *end || duration < 1 || duration > 300) {
-		fprintf(stderr, "--steam-probe: seconds from 1 to 300\n");
+	HANDLE handles[3];
+	if (argc != 5)
 		return 2;
+	for (int i = 0; i < 3; i++) {
+		char *end;
+		unsigned long long value = strtoull(argv[i + 2], &end, 16);
+		if (!*argv[i + 2] || *end || !value)
+			return 2;
+		handles[i] = (HANDLE)(uintptr_t)value;
 	}
-	if (!xi_steam_init())
+	struct steam_shared *shared =
+		MapViewOfFile(handles[2], FILE_MAP_READ | FILE_MAP_WRITE, 0, 0,
+			      sizeof *shared);
+	if (!shared || shared->magic != STEAM_SHARED_MAGIC)
+		return 2;
+	SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX |
+		     SEM_NOOPENFILEERRORBOX);
+	if (!SetEnvironmentVariableA("SteamAppId", "230330") ||
+	    !SetEnvironmentVariableA("SteamGameId", "230330") ||
+	    !connect_api()) {
+		InterlockedExchange(&shared->status, -1);
+		UnmapViewOfFile(shared);
 		return 1;
-	fprintf(stderr,
-		"steam: API-only probe for %ld seconds; no game sign-in\n",
-		duration);
-	fflush(stderr);
-	ULONGLONG until = GetTickCount64() + (ULONGLONG)duration * 1000;
-	while (GetTickCount64() < until) {
-		xi_steam_frame();
-		Sleep(100);
 	}
-	xi_steam_shutdown();
+	InterlockedIncrement(&shared->heartbeat);
+	InterlockedExchange(&shared->status, 1);
+	while (WaitForMultipleObjects(2, handles, FALSE, 250) == WAIT_TIMEOUT) {
+		run_callbacks();
+		InterlockedIncrement(&shared->heartbeat);
+	}
+	disconnect_api();
+	UnmapViewOfFile(shared);
 	return 0;
 }
 #endif

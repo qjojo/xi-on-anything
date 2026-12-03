@@ -6,6 +6,10 @@ No test connects to Steam or adds playtime.
 """
 
 import os
+import hashlib
+import time
+import ctypes
+import contextlib
 import pathlib
 import shutil
 import subprocess
@@ -38,9 +42,6 @@ class SteamTest(unittest.TestCase):
                             '-D_CRT_SECURE_NO_WARNINGS', *flags,
                             *sources, '-o', str(output)], cwd=ROOT, check=True)
 
-        build(cls.runner, ['tests/tools/steam_driver.c',
-                           'platforms/windows/steam_win.c',
-                           'tests/tools/steam_find_test.c'])
         build(cls.stub, ['tests/tools/steam_driver.c', 'host/steam.c'],
               ['-DFFXI_UWP'])
         for name, flags in [('flat', []),
@@ -48,6 +49,24 @@ class SteamTest(unittest.TestCase):
                             ('missing', ['-DXI_STEAM_TEST_MISSING'])]:
             build(cls.folder / (name + '.dll'), ['tests/tools/steam_fake.c'],
                   ['-shared', *flags])
+
+        hashes = [hashlib.sha256((cls.folder / (name + '.dll')).read_bytes())
+                  .hexdigest() for name in ('flat', 'legacy')]
+        cls.hashes = hashes
+        header = cls.folder / 'fixture_hashes.h'
+        entries = ','.join('"' + value + '"' for value in hashes)
+        header.write_text('static const char *const steam_hashes[] = {\n' +
+                          entries + '};')
+        sources = ['tests/tools/steam_driver.c',
+                   'platforms/windows/steam_win.c',
+                   'platforms/windows/steam_verify.c',
+                   'platforms/windows/steam_process.c',
+                   'tests/tools/steam_find_test.c']
+        build(cls.runner, sources,
+              ['-lbcrypt', '-I', str(cls.folder),
+               '-DXI_STEAM_HASHES_HEADER="fixture_hashes.h"'])
+        cls.production = cls.folder / 'steam-production.exe'
+        build(cls.production, sources, ['-lbcrypt'])
 
     def setUp(self):
         self.ini = self.folder / 'xi-steam.ini'
@@ -62,11 +81,14 @@ class SteamTest(unittest.TestCase):
         self.steam = pathlib.Path(self.discovery.name) / 'Steam'
         self.steam.mkdir()
         self.env['XI_STEAM_TEST_ROOT'] = str(self.steam)
+        self.env['LOCALAPPDATA'] = self.discovery.name
+        self.marker = pathlib.Path(self.discovery.name) / 'loaded.txt'
+        self.env['XI_STEAM_TEST_LOAD_MARKER'] = str(self.marker)
 
     def run_host(self, expected, args=(), runner=None):
         result = subprocess.run([str(runner or self.runner), *args],
                                 cwd=ROOT, env=self.env, capture_output=True,
-                                text=True, encoding='utf-8', timeout=10,
+                                text=True, encoding='utf-8', timeout=25,
                                 check=False)
         self.assertEqual(expected, result.returncode, result.stderr)
         return result.stderr
@@ -78,6 +100,119 @@ class SteamTest(unittest.TestCase):
     def events(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
 
+    def assert_lifecycle(self):
+        events = self.events()
+        self.assertEqual('init', events[0])
+        self.assertEqual('shutdown', events[-1])
+        self.assertTrue(all(event == 'callbacks' for event in events[1:-1]))
+        self.assertGreater(len(events), 2)
+
+    def test_unapproved_dll_never_executes(self):
+        self.configure()
+        self.run_host(1, runner=self.production)
+        self.assertFalse(self.marker.exists())
+        self.assertEqual([], self.events())
+
+    def test_modified_dll_never_executes(self):
+        self.configure()
+        altered = pathlib.Path(self.discovery.name) / 'altered.dll'
+        altered.write_bytes(
+            (self.folder / 'flat.dll').read_bytes() + b'changed')
+        self.env['FFXI_STEAM_API'] = str(altered)
+        self.run_host(1)
+        self.assertFalse(self.marker.exists())
+
+    def test_helper_crashes_do_not_crash_host(self):
+        self.configure()
+        for point in ('init', 'callbacks'):
+            with self.subTest(point=point):
+                self.env['XI_STEAM_TEST_CRASH'] = point
+                self.run_host(0, ['game'])
+                self.assertTrue(self.marker.exists())
+
+    def test_helper_hangs_are_bounded(self):
+        self.configure()
+        for point, limit in (('init', 18), ('callbacks', 8), ('shutdown', 5)):
+            with self.subTest(point=point):
+                self.env['XI_STEAM_TEST_HANG'] = point
+                started = time.monotonic()
+                self.run_host(1,
+                              ['10' if point == 'callbacks' else '1'])
+                self.assertLess(time.monotonic() - started, limit)
+
+    def test_cache_survives_source_removal(self):
+        self.env['FFXI_STEAM_APP_ID'] = '230330'
+        source = self.install_api(self.steam, 'Game')
+        self.run_host(0)
+        source.unlink()
+        self.run_host(0)
+
+    def test_modified_cache_never_executes(self):
+        self.configure()
+        self.run_host(0)
+        self.marker.unlink()
+        cache = pathlib.Path(self.discovery.name) / 'xi-on-anything/steam'
+        (cache / self.hashes[0] / 'steam_api64.dll').write_bytes(b'changed')
+        self.run_host(1)
+        self.assertFalse(self.marker.exists())
+
+    @contextlib.contextmanager
+    def running_probe(self):
+        output = pathlib.Path(self.discovery.name) / 'probe.log'
+        with output.open('w', encoding='utf-8') as log:
+            with subprocess.Popen([str(self.runner), '30'], env=self.env,
+                                  stdout=log, stderr=log) as parent:
+                try:
+                    deadline = time.monotonic() + 5
+                    while not self.marker.exists():
+                        self.assertIsNone(parent.poll())
+                        self.assertLess(time.monotonic(), deadline)
+                        time.sleep(0.05)
+                    yield parent, int(self.marker.read_text())
+                finally:
+                    if parent.poll() is None:
+                        parent.kill()
+                    parent.wait(timeout=5)
+
+    def test_parent_exit_kills_helper(self):
+        self.configure()
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int,
+                                       ctypes.c_ulong]
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        kernel.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+        with self.running_probe() as (parent, child_pid):
+            self.assertNotEqual(parent.pid, child_pid)
+            child = kernel.OpenProcess(0x100000, False, child_pid)
+            self.assertTrue(child)
+            try:
+                parent.kill()
+                parent.wait(timeout=5)
+                self.assertEqual(0, kernel.WaitForSingleObject(child, 2000))
+            finally:
+                kernel.CloseHandle(child)
+
+    def test_loaded_cache_cannot_be_replaced(self):
+        self.configure()
+        cache_dir = pathlib.Path(self.discovery.name) / 'xi-on-anything/steam'
+        with self.running_probe():
+            cached = cache_dir / self.hashes[0] / 'steam_api64.dll'
+            with self.assertRaises(PermissionError):
+                cached.write_bytes(b'changed')
+            replacement = pathlib.Path(self.discovery.name) / 'replacement'
+            replacement.write_bytes(b'changed')
+            with self.assertRaises(PermissionError):
+                os.replace(replacement, cached)
+            with self.assertRaises(PermissionError):
+                cache_dir.rename(cache_dir.with_name('moved'))
+
+    def test_preferred_hash_wins_over_directory_order(self):
+        self.env['FFXI_STEAM_APP_ID'] = '230330'
+        self.install_api(self.steam, 'A', 'legacy')
+        self.install_api(self.steam, 'B', 'flat')
+        self.assertIn(self.hashes[0], self.run_host(0))
+
     def test_disabled(self):
         self.run_host(1)
         self.assertEqual([], self.events())
@@ -88,8 +223,7 @@ class SteamTest(unittest.TestCase):
                 self.log.unlink(missing_ok=True)
                 self.configure(library)
                 self.run_host(0)
-                self.assertEqual(['init', 'callbacks', 'shutdown'],
-                                 self.events())
+                self.assert_lifecycle()
 
     def test_ini_and_environment_override(self):
         self.ini.write_text('[Steam]\nAppId=230330\nApiLibrary=' +
@@ -121,28 +255,28 @@ class SteamTest(unittest.TestCase):
         destination = self.folder / 'steam_api64.dll'
         shutil.copyfile(self.folder / 'flat.dll', destination)
         self.addCleanup(destination.unlink)
-        self.assertIn(str(destination), self.run_host(0))
-        self.assertEqual(['init', 'callbacks', 'shutdown'], self.events())
+        self.assertIn('verified API library', self.run_host(0))
+        self.assert_lifecycle()
 
     def test_discovery_skips_incompatible_library(self):
         self.env['FFXI_STEAM_APP_ID'] = '230330'
         self.install_api(self.steam, 'Game', 'missing')
-        selected = self.install_api(self.steam, 'Game/bin/win64', 'legacy')
-        self.assertIn(str(selected), self.run_host(0))
-        self.assertEqual(['init', 'callbacks', 'shutdown'], self.events())
+        self.install_api(self.steam, 'Game/bin/win64', 'legacy')
+        self.assertIn('verified API library', self.run_host(0))
+        self.assert_lifecycle()
 
     def test_discovery_machine_registry(self):
         self.env.update(FFXI_STEAM_APP_ID='230330', XI_STEAM_TEST_HKLM='1')
-        selected = self.install_api(self.steam, 'Game')
-        self.assertIn(str(selected), self.run_host(0))
+        self.install_api(self.steam, 'Game')
+        self.assertIn('verified API library', self.run_host(0))
 
     def test_discovery_skips_unloadable_library(self):
         self.env['FFXI_STEAM_APP_ID'] = '230330'
         broken = self.install_api(self.steam, 'Game')
         broken.write_bytes(b'not a Windows DLL')
-        selected = self.install_api(self.steam, 'Game/bin')
-        self.assertIn(str(selected), self.run_host(0))
-        self.assertEqual(['init', 'callbacks', 'shutdown'], self.events())
+        self.install_api(self.steam, 'Game/bin')
+        self.assertIn('verified API library', self.run_host(0))
+        self.assert_lifecycle()
 
     def test_discovery_skips_junctions(self):
         # Junctions need no administrator rights, unlike Windows symlinks.
@@ -159,7 +293,7 @@ class SteamTest(unittest.TestCase):
     def test_discovery_other_libraries(self):
         self.env['FFXI_STEAM_APP_ID'] = '230330'
         other = pathlib.Path(self.discovery.name) / 'Other library \u00e9'
-        selected = self.install_api(other, 'Game/bin')
+        self.install_api(other, 'Game/bin')
         steamapps = self.steam / 'steamapps'
         steamapps.mkdir()
         escaped = str(other).replace('\\', '\\\\')
@@ -170,9 +304,8 @@ class SteamTest(unittest.TestCase):
                 (steamapps / 'libraryfolders.vdf').write_text(
                     '\ufeff"libraryfolders" { // library list\n' + entry + '}',
                     encoding='utf-8')
-                self.assertIn(str(selected), self.run_host(0))
-                self.assertEqual(['init', 'callbacks', 'shutdown'],
-                                 self.events())
+                self.assertIn('verified API library', self.run_host(0))
+                self.assert_lifecycle()
 
     def test_discovery_does_not_override_explicit_path(self):
         self.configure('missing')
@@ -188,7 +321,7 @@ class SteamTest(unittest.TestCase):
                         '"libraryfolders" { "1" "relative" }'):
             with self.subTest(content=content):
                 (steamapps / 'libraryfolders.vdf').write_text(content)
-                self.assertIn('no compatible API DLL', self.run_host(1))
+                self.assertIn('no approved API DLL', self.run_host(1))
                 self.assertEqual([], self.events())
 
     def test_discovery_depth_limit(self):

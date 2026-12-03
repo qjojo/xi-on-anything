@@ -20,29 +20,39 @@ $env:FFXI_STEAM_APP_ID = '230330'
 .\build\host64.exe --steam-probe 130
 ```
 
-The host looks for `steam_api64.dll` beside its executable, then in installed games
-under Steam's registered install folder and additional libraries in
-`steamapps/libraryfolders.vdf`. It skips DLLs that cannot load or lack the required
-public flat SteamApps v008 and SteamUtils v010 or v011 exports. The selected path is
-logged. The project does not include or download Steam binaries.
+Steam runs in a separate, hidden helper. The game starts without waiting for discovery
+or Steam initialization. The helper exits with the host, including after a host crash.
+A supervisor terminates it after 15 seconds without completing startup, five seconds
+without a callback heartbeat, or two seconds without completing shutdown. A helper
+failure disables tracking for that session; it does not restart itself.
 
-Discovery skips directory links and searches up to eight levels below each library's
-`steamapps/common` folder. It stops starting new searches after five seconds. If no
-compatible DLL is found, Steam tracking stays off and the game continues.
+Before loading any DLL, the helper checks its entire SHA-256 hash against the tested
+Valve DLLs in [steam_hashes.h](../platforms/windows/steam_hashes.h). Unknown or modified
+files are rejected, including files supplied through an explicit path. There is no
+runtime setting to bypass verification. See [Steam verification](steam-verification.md)
+for the allowlist, maintenance procedure, and security boundaries.
 
-To select a specific trusted DLL, set `FFXI_STEAM_API` to its absolute UTF-8 path.
-An explicit path takes precedence over discovery; an invalid override reports an error
-without falling back to a different DLL.
+The helper first checks verified copies in `%LOCALAPPDATA%\xi-on-anything\steam`.
+If none is usable, it examines `steam_api64.dll` beside the host and in installed games
+under Steam's registered folder and additional `steamapps/libraryfolders.vdf` libraries.
+It prefers the allowlist's first version when available. Discovery skips directory links,
+searches up to eight levels below `steamapps/common`, and stops starting new searches
+after five seconds. A verified copy is cached locally and rechecked on every use, so
+updating or uninstalling the source game does not remove this dependency. No DLL is
+downloaded or distributed by the project.
 
-The probe runs inside `host64` for 1–300 seconds, without opening or signing into the game,
-then disconnects. It verifies the App ID and ownership and pumps Steam callbacks. Check
-FFXI's running status in Steam, then compare its playtime after the probe exits. The probe
-itself can add playtime; it does not prove that a game session was played.
+`FFXI_STEAM_API` can select an absolute UTF-8 path to an approved DLL. It takes precedence
+over the cache and discovery. An invalid or unapproved override disables tracking rather
+than falling back. If no approved DLL is available, the game continues without tracking.
 
-With the same variables, launch `host64 --game ...` normally to keep Steam connected
-through the sign-in screen and game. Missing Steam or failed initialization logs an error
-and lets the game continue. Normal exit shuts down the Steam API. This tracks process
-time, including the sign-in screen, rather than time logged into a character.
+The probe runs the same helper for 1–300 seconds after initialization, without opening
+or signing into the game, then disconnects. It verifies FFXI ownership and the App ID.
+Check FFXI's running status in Steam, then compare its playtime after the probe exits.
+The probe itself can add playtime; it does not prove that a game session was played.
+
+With the same variable, launch `host64 --game ...` normally to keep Steam connected
+through sign-in and gameplay. This tracks host lifetime, including the sign-in screen,
+rather than time logged into a character. Steam must already be running.
 
 For an installed launcher, place `xi-steam.ini` beside the custom `host64.exe`:
 
