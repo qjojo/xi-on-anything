@@ -390,6 +390,8 @@ HOST_BASE = ['runtime\\portable\\winapi\\user32.c', 'runtime\\portable\\winapi\\
 HOST_BASE += ['host\\steam.c', 'platforms\\windows\\steam_win.c',
               'platforms\\windows\\steam_find.c',
               'platforms\\windows\\steam_verify.c',
+              'platforms\\windows\\steam_trust.c',
+              'platforms\\windows\\steam_client.c',
               'platforms\\windows\\steam_process.c']
 HOST_SOURCES = HOST_BASE + GFX_SOURCES
 # the sign-in screen's: stb_image
@@ -397,7 +399,9 @@ HOST_INCLUDES = ['/I', 'third_party\\stb']
 # the sign-in screen itself (host/signin/signin.c), the Modern panel (host/modern.c) and what only they use
 SIGNIN_SCREEN = ['host\\signin\\signin.c', 'host\\sewave.c', 'host\\modern.c', 'host\\padmap.c', 'host\\ui\\datui.c', 'host\\ui\\uidraw.c', 'host\\ui\\ui_art.c']
 # the LandSandBoat sign-in's TLS is SChannel here (secur32.lib); mbedtls on POSIX hosts
-HOST_LIBS = ['synchronization.lib', 'ws2_32.lib', 'advapi32.lib', 'bcrypt.lib', 'secur32.lib'] + GFX_LIBS
+HOST_LIBS = ['synchronization.lib', 'ws2_32.lib', 'advapi32.lib',
+             'bcrypt.lib', 'secur32.lib',
+             'wintrust.lib', 'crypt32.lib'] + GFX_LIBS
 
 
 # The addon host (host/addons/, docs/addons.md): its C and C++ sources, the

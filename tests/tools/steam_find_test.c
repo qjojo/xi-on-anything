@@ -1,4 +1,4 @@
-/* Isolate discovery from the real registry and installed Steam games. */
+/* Isolate discovery from the real Steam registry. */
 #define WIN32_LEAN_AND_MEAN
 #define _WIN32_WINNT 0x0a00
 #include <windows.h>
@@ -12,13 +12,20 @@ static LSTATUS WINAPI test_registry(HKEY key, LPCWSTR subkey, LPCWSTR value,
 	(void)type;
 	if (wcscmp(subkey, L"Software\\Valve\\Steam"))
 		return ERROR_FILE_NOT_FOUND;
-	if (key == HKEY_CURRENT_USER && getenv("XI_STEAM_TEST_HKLM"))
+	const wchar_t *env = L"XI_STEAM_TEST_ROOT";
+	if (key == HKEY_CURRENT_USER) {
+		if (wcscmp(value, L"SteamPath"))
+			return ERROR_FILE_NOT_FOUND;
+	} else if (key == HKEY_LOCAL_MACHINE) {
+		if (wcscmp(value, L"InstallPath"))
+			return ERROR_FILE_NOT_FOUND;
+		env = flags & RRF_SUBKEY_WOW6432KEY ? L"XI_STEAM_TEST_HKLM32" :
+						      L"XI_STEAM_TEST_HKLM64";
+	} else {
 		return ERROR_FILE_NOT_FOUND;
-	if (key == HKEY_LOCAL_MACHINE &&
-	    (!(flags & RRF_SUBKEY_WOW6432KEY) || wcscmp(value, L"InstallPath")))
-		return ERROR_FILE_NOT_FOUND;
-	DWORD count = GetEnvironmentVariableW(L"XI_STEAM_TEST_ROOT", data,
-					      *bytes / sizeof(wchar_t));
+	}
+	DWORD count =
+		GetEnvironmentVariableW(env, data, *bytes / sizeof(wchar_t));
 	if (!count)
 		return ERROR_FILE_NOT_FOUND;
 	if (count >= *bytes / sizeof(wchar_t))

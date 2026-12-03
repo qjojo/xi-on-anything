@@ -1,8 +1,5 @@
-#ifndef XI_STEAM_FIND_H
-#define XI_STEAM_FIND_H
-
+#pragma once
 #include <windows.h>
 
-int steam_find_api(int (*load)(const wchar_t *path));
-
-#endif
+/* Calls verify for each registered local Steam installation until accepted. */
+int steam_find_client(int (*verify)(const wchar_t *path));

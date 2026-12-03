@@ -26,24 +26,17 @@ A supervisor terminates it after 15 seconds without completing startup, five sec
 without a callback heartbeat, or two seconds without completing shutdown. A helper
 failure disables tracking for that session; it does not restart itself.
 
-Before loading any DLL, the helper checks its entire SHA-256 hash against the tested
-Valve DLLs in [steam_hashes.h](../platforms/windows/steam_hashes.h). Unknown or modified
-files are rejected, including files supplied through an explicit path. There is no
-runtime setting to bypass verification. See [Steam verification](steam-verification.md)
-for the allowlist, maintenance procedure, and security boundaries.
+The helper discovers Steam through its installation registry entries and verifies
+`steamclient64.dll`, `tier0_s64.dll`, and `vstdlib_s64.dll` before loading any of them.
+Each must have a valid Windows Authenticode signature from an approved Valve signing
+certificate. Files and their resolved directory paths remain locked until helper exit.
+Unknown publishers, missing dependencies, an update in progress, or verification
+failures disable tracking while the game continues normally.
 
-The helper first checks verified copies in `%LOCALAPPDATA%\xi-on-anything\steam`.
-If none is usable, it examines `steam_api64.dll` beside the host and in installed games
-under Steam's registered folder and additional `steamapps/libraryfolders.vdf` libraries.
-It prefers the allowlist's first version when available. Discovery skips directory links,
-searches up to eight levels below `steamapps/common`, and stops starting new searches
-after five seconds. A verified copy is cached locally and rechecked on every use, so
-updating or uninstalling the source game does not remove this dependency. No DLL is
-downloaded or distributed by the project.
-
-`FFXI_STEAM_API` can select an absolute UTF-8 path to an approved DLL. It takes precedence
-over the cache and discovery. An invalid or unapproved override disables tracking rather
-than falling back. If no approved DLL is available, the game continues without tracking.
+No game DLL search, manual DLL path, SDK installation, or download is required.
+The old `FFXI_STEAM_API` / `ApiLibrary` settings and API DLL cache are no longer used.
+See [Steam verification](steam-verification.md) for certificate maintenance,
+offline behavior, loader restrictions, and security boundaries.
 
 The probe runs the same helper for 1–300 seconds after initialization, without opening
 or signing into the game, then disconnects. It verifies FFXI ownership and the App ID.
@@ -61,8 +54,7 @@ For an installed launcher, place `xi-steam.ini` beside the custom `host64.exe`:
 AppId=230330
 ```
 
-Add `ApiLibrary=C:\path\to\steam_api64.dll` only to override discovery.
-Environment variables override these settings. The file is read from the executable's
+The App ID environment variable overrides this setting. The file is read from the executable's
 folder, regardless of the launcher's working directory. In the launcher's **Settings >
 Advanced > Game program (host64)**, select that executable. A custom host stays on its
 built runtime version; rebuild it with the Steam changes to adopt future client updates.

@@ -34,6 +34,7 @@ CFLAGS = ['-O2', '-DRT_GUEST_WINDOW', '-fno-strict-aliasing', '-D_CRT_SECURE_NO_
 GEN_WARNINGS = ['-Wno-unused-label', '-Wno-unused-variable', '-Wno-unused-but-set-variable', '-Wno-unused-function',
                 '-Wno-parentheses-equality', '-Wno-unreachable-code']
 LIBS = ['-lsynchronization', '-lws2_32', '-ladvapi32', '-lbcrypt', '-lsecur32',
+        '-lwintrust', '-lcrypt32',
         '-ld3d12', '-ld3d11', '-ldxgi', '-ld3dcompiler', '-ldxguid', '-lole32',
         '-luser32', '-lgdi32', '-lshell32', '-lwinmm']
 

@@ -1,63 +1,121 @@
-# Steam DLL verification
+# Steam client verification
 
-Steam playtime is optional and disabled by default. The Windows helper only loads
-files whose complete SHA-256 digest matches `platforms/windows/steam_hashes.h`.
-An exported function name, file name, version string, or installation folder is
-not proof of authenticity. Explicit DLL paths follow the same verification rules.
+Steam playtime is optional and disabled by default. The Windows helper connects
+directly to the installed Steam client. It does not use game copies of
+`steam_api64.dll`, download DLLs, or ship Valve binaries.
 
-## Approved files
+## Discovery and loading
 
-These x64 files were checked on 2026-12-02 with `Get-AuthenticodeSignature`.
-Both returned `Valid`, with signer subject
-`CN=Valve Corp., O=Valve Corp., L=Bellevue, S=Washington, C=US` and certificate
-thumbprint `935767D66FAD4AD2D1F03A095C49370DC74DF607`.
-Both passed connection, FFXI ownership, callback, and shutdown probes.
+Registry values identify candidates: HKCU `Software\Valve\Steam\SteamPath`,
+then HKLM `Software\Valve\Steam\InstallPath` in the 32-bit and 64-bit views.
+Each candidate must pass the complete verification process. A failed candidate
+can fall back to the next registered installation. Relative and network paths
+are rejected. The helper does not search the executable folder, PATH, game
+libraries or its previous API DLL cache.
 
-| File version | Installed source | SHA-256 |
-| --- | --- | --- |
-| 07.96.00.44 | Balatro | `a3ccbe0f56e4af7a06a1279bc5b45bf4893caa67e5467cb5df3b3f681fb850c0` |
-| 07.40.51.27 | Skyrim Special Edition | `1db3fd414039d3e5815a5721925dd2e0a3a9f2549603c6cab7c49b84966a1af3` |
+The helper opens `steamclient64.dll` without write/delete sharing. It resolves
+the local path, locks every ancestor directory against renames, rejects reparse
+points in that resolved chain, and reopens the path to compare file identity.
+A registry path through a directory junction is accepted only through its resolved,
+locked local target. File reparse points are rejected.
 
-The runtime verifies exact bytes against these pins. It does not perform online
-certificate checks, accept other signed versions automatically, or trust a signer
-name supplied by an unverified file. Certificate revocation and new DLL versions
-require maintainer review and an allowlist update.
+It checks the PE headers for an AMD64 DLL, with a 128 MiB file-size limit.
+It performs the same checks for `tier0_s64.dll` and `vstdlib_s64.dll`, requiring
+both to resolve into that same directory. All three must pass before any is loaded.
 
-## Loading and storage
+The helper refuses preloaded modules with those names. It preloads the two
+verified dependencies by absolute path, then loads the client. Each load permits
+only System32 dependency searches; the verified dependencies are already loaded.
+An unexpected non-system import therefore fails instead of searching the Steam
+folder, current directory or PATH. Default DLL searches in the helper also use
+System32. Modules and locks remain alive until helper process exit.
 
-Discovery reads candidate files without executing them. The chosen file is copied
-to `%LOCALAPPDATA%\xi-on-anything\steam\<sha256>\steam_api64.dll` and reverified.
-Existing cache files are never overwritten. Invalid cache entries disable that
-selection; remove the affected cached file while the host is stopped to retry.
+## Signature policy
 
-The helper holds a read handle that denies writes and deletion, locks the resolved
-local directory chain against renames, and checks file identity after acquiring
-those locks. It keeps the locks until the DLL is unloaded. Dependencies loaded by
-Windows for this DLL are restricted to System32. UNC paths are not accepted.
+Native `WinVerifyTrust` applies Windows Authenticode policy to each locked file.
+Only a zero result succeeds. It checks certificate-chain revocation excluding
+the root, permits Windows network retrieval, disables MD2/MD4, and shows no UI.
+Normal Authenticode timestamp handling applies.
 
-Only the helper loads Steam DLLs or sets Steam App ID environment variables.
-The parent monitors startup and callback heartbeats. A Windows job terminates the
-helper when the host exits or crashes; a stop event allows normal shutdown first.
+The signing certificate must also match a SHA-256 certificate fingerprint in
+[steam_publishers.h](../platforms/windows/steam_publishers.h). The fingerprint
+comes from the signer associated with the successful trust result. A subject
+string saying "Valve", an arbitrary trusted publisher, an export name, and a
+version resource are not sufficient. There is no runtime verification bypass.
+
+Network or certificate-store failures disable tracking. The helper's 15-second
+startup deadline bounds certificate checks as well as discovery and connection.
+Offline use succeeds only when Windows can establish the required trust from
+available information. The game never waits for verification.
+
+The approved certificate was checked against all three files from the installed
+Steam client on 2026-12-03:
+
+- Subject: `CN=Valve Corp., O=Valve Corp., L=Bellevue, S=Washington, C=US`.
+- Certificate SHA-256:
+  `5deda6f94aca5d9c8222251451631d54fb5f4892f6850e750b427f3aad0bbef8`.
+- Certificate SHA-1 identification thumbprint:
+  `ECFF2F423B725E9F2C3BAEAAB28A13BE6A2FBCBF`.
+- Tested client file version: `11.23.65.88`.
+- Tested file SHA-256 values:
+  `steamclient64.dll`: `669fa08e259277fbf5a1dfe15ce88afe734e89151194304b44d92f418dcc985b`;
+  `tier0_s64.dll`: `d52dab31d164fccae9f8b4e7e68cfbe1ccd3b9ec2db69b8225de412e46236c07`;
+  `vstdlib_s64.dll`: `d1b604121cc8aea3ad49e60a9ed861e8afdee873d4ac3ba509bbec7e5b9f18ab`.
+
+File hashes above record provenance; they are not runtime allowlist entries.
+Steam updates signed with the same approved certificate can pass verification.
+A new signing certificate requires maintainer review and an allowlist update.
+An update writing to one of the files prevents acquisition of the read lock,
+so tracking is disabled for that attempt.
+
+## Client interface and lifetime
+
+The handwritten adapter uses four exports and nine methods across
+`SteamClient020`, `STEAMAPPS_INTERFACE_VERSION008`, and `SteamUtils010`.
+Declarations were checked against Valve's
+[Proton SDK 1.50 headers](https://github.com/ValveSoftware/Proton/tree/proton_11.0/lsteamclient/steamworks_sdk_150)
+and [client bridge](https://github.com/ValveSoftware/Proton/blob/proton_11.0/lsteamclient/steamclient_main.c).
+This direct interface can require compatibility updates when Steam changes.
+
+The helper checks App ID 230330 and FFXI ownership, drains and frees callbacks,
+and releases its user and pipe on shutdown. Callback draining is bounded per
+iteration so a flood cannot prevent checking the stop event. Steam disconnect
+and shutdown callbacks disable tracking for the rest of the session.
+
+Only the helper loads Steam DLLs and sets Steam App ID environment variables.
+The parent monitors startup and callback heartbeats. A Windows job terminates
+the helper when the host exits or crashes. A stop event allows normal shutdown.
 Only the parent wait handle, stop event, shared status mapping, and standard I/O
-handles are inherited. The job handle is not inherited.
+handles are inherited; the job handle is not inherited. Startup, callback and
+shutdown deadlines are 15 seconds, five seconds and two seconds respectively.
 
-This provides byte verification and crash isolation, not a security sandbox.
-The helper runs as the current user. Windows, the Steam client, the host executable,
-and the approved Valve binaries remain trusted. It does not protect against an
-attacker who already controls the user's processes or can replace the mod itself.
+This is verification and crash isolation, not a security sandbox. Windows, the
+host, the approved Valve code and the Steam installation remain trusted.
+Steam may dynamically load its own additional components; this verifier does
+not authenticate the entire installation. It does not defend against an attacker
+who already controls the user's processes or can replace the mod itself.
 
-## Updating the allowlist
+## Validation and maintenance
 
-1. Obtain the DLL from a legitimate installed Steam game or Valve's official SDK.
-2. Validate Authenticode trust and the Valve publisher identity using the Windows
-   trust tools. Do not approve an unsigned file or rely on its version resources.
-3. Record the full SHA-256 digest, source, version, and verification date here.
-4. Test connection, ownership rejection, callbacks, and shutdown with the DLL.
-   Run `python tests/tools/steam_test.py -v` with `LLVM_MINGW` set, then build the
-   Windows host and test a full game session before a stable release.
-5. Add the hash in preference order. Remove pins if a version is revoked or found
-   unsafe. Do not add DLL binaries or a runtime verification bypass.
+`python tests/tools/steam_test.py -v` exercises discovery, Unicode and junction
+paths, all-files-before-load verification, architecture rejection, missing imports
+and interfaces, ownership rejection, callbacks, locked files and directories,
+update conflicts, parent death, crashes and bounded hangs.
 
-The tests compile a separate fixture allowlist for fake DLLs. They also build the
-production verifier and assert that those fake DLLs never reach their entry point.
-Tests do not connect to Steam or add playtime.
+On 2026-12-03, all 30 tests passed, repository lint passed, and the MinGW host64
+build succeeded. A 130-second probe through that host's production helper raised
+saved FFXI playtime from 980 to 982 minutes and exited cleanly. Module inspection
+confirmed the three installed client DLLs and no loaded `steam_api64.dll`.
+
+Fixture runners link a separate hash-based trust implementation. Production
+builds contain no fixture policy or runtime bypass. Native trust tests reject
+unsigned fixtures and a valid non-Valve publisher. The latter uses the running
+Python executable by default; `XI_STEAM_TEST_OTHER_SIGNED` can select another
+embedded Authenticode-signed non-Valve file for that test.
+
+For a new publisher certificate, obtain files from a legitimate Steam client
+installation, verify Windows trust and Valve identity, record provenance here,
+then add the certificate SHA-256 fingerprint. Remove revoked or compromised
+pins. Run the tests, build host64 and run a real `--steam-probe` before release.
+A stable release also needs full gameplay and broader Steam-version testing.
+Wine/Proton and native Linux remain untested.

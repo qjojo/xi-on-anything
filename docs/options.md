@@ -267,7 +267,7 @@ same rows in an overlay window instead (`host/addons/gui.cpp` `xi_gui_gamepad`, 
 | Setting | Where |
 |---|---|
 | Discord presence | `FFXI_DISCORD`, `FFXI_DISCORD_APP_ID`, `FFXI_DISCORD_NAME`, `FFXI_DISCORD_SERVER`, `FFXI_DISCORD_START` |
-| Steam playtime prototype (Windows, NA edition) | `FFXI_STEAM_APP_ID=230330`; verifies an approved DLL and runs Steam in a supervised helper. Optional `FFXI_STEAM_API` overrides the DLL path; `--steam-probe <1–300 seconds>` tests without game sign-in. See [Running](running.md#steam-playtime-prototype-windows). |
+| Steam playtime prototype (Windows, NA edition) | `FFXI_STEAM_APP_ID=230330`; automatically finds and verifies the installed Steam client, then connects in a supervised helper; `--steam-probe <1–300 seconds>` tests without game sign-in. See [Running](running.md#steam-playtime-prototype-windows). |
 | In-process control (MCP) | `FFXI_CONTROL=1` |
 
 ## 13. Install & paths

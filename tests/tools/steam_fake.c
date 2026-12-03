@@ -1,4 +1,4 @@
-/* Public Steam C ABI fixture. It never connects to Steam. */
+/* Versioned client ABI fixture. It never connects to Steam. */
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -7,10 +7,12 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+__declspec(dllimport) int tier0_fixture(void);
+__declspec(dllimport) int vstdlib_fixture(void);
+
 static void record(const char *event)
 {
 	FILE *file = fopen(getenv("XI_STEAM_TEST_LOG"), "a");
-
 	if (file) {
 		fprintf(file, "%s\n", event);
 		fclose(file);
@@ -42,71 +44,138 @@ static void fail_at(const char *point)
 		Sleep(INFINITE);
 }
 
-static int initialize(void)
+static int create_pipe(void *self)
+{
+	(void)self;
+	record("pipe");
+	return getenv("XI_STEAM_TEST_NO_PIPE") ? 0 : 1;
+}
+
+static int connect_user(void *self, int pipe)
 {
 	char id[32];
-
+	(void)self;
+	(void)pipe;
 	record("init");
 	fail_at("init");
-	if (!GetEnvironmentVariableA("SteamAppId", id, sizeof(id)) ||
-	    strcmp(id, "230330"))
-		return 1;
-	return getenv("XI_STEAM_TEST_FAIL") != NULL;
+	if (!GetEnvironmentVariableA("SteamAppId", id, sizeof id) ||
+	    strcmp(id, "230330") || !tier0_fixture() || !vstdlib_fixture())
+		return 0;
+	return getenv("XI_STEAM_TEST_FAIL") ? 0 : 1;
 }
 
-#ifdef XI_STEAM_TEST_LEGACY
-__declspec(dllexport) bool SteamAPI_Init(void)
+static bool release_pipe(void *self, int pipe)
 {
-	return !initialize();
-}
-#else
-__declspec(dllexport) int SteamAPI_InitFlat(char *error)
-{
-	int result = initialize();
-
-	if (result)
-		strcpy(error, "fixture rejected initialization");
-	return result;
-}
-#endif
-
-#ifndef XI_STEAM_TEST_MISSING
-__declspec(dllexport) void SteamAPI_RunCallbacks(void)
-{
-	fail_at("callbacks");
-	record("callbacks");
+	(void)self;
+	(void)pipe;
+	record("release_pipe");
+	return true;
 }
 
-__declspec(dllexport) void SteamAPI_Shutdown(void)
+static void release_user(void *self, int pipe, int user)
 {
+	(void)self;
+	(void)pipe;
+	(void)user;
+	record("release_user");
+}
+
+static bool shutdown_client(void *self)
+{
+	(void)self;
 	fail_at("shutdown");
 	record("shutdown");
+	return true;
 }
 
-__declspec(dllexport) void *SteamAPI_SteamApps_v008(void)
-{
-	return (void *)1;
-}
-
-#ifdef XI_STEAM_TEST_LEGACY
-__declspec(dllexport) void *SteamAPI_SteamUtils_v010(void)
-#else
-__declspec(dllexport) void *SteamAPI_SteamUtils_v011(void)
-#endif
-{
-	return (void *)1;
-}
-
-__declspec(dllexport) bool SteamAPI_ISteamApps_BIsSubscribedApp(void *self,
-								uint32_t id)
+static bool subscribed(void *self, uint32_t id)
 {
 	(void)self;
 	return id == 230330 && !getenv("XI_STEAM_TEST_UNOWNED");
 }
 
-__declspec(dllexport) uint32_t SteamAPI_ISteamUtils_GetAppID(void *self)
+static uint32_t app_id(void *self)
 {
 	(void)self;
 	return getenv("XI_STEAM_TEST_WRONG_APP") ? 480 : 230330;
 }
+
+static void *apps_table[7] = { [6] = subscribed };
+static void *utils_table[10] = { [9] = app_id };
+static void *apps_object = apps_table, *utils_object = utils_table;
+
+static void *get_utils(void *self, int pipe, const char *version)
+{
+	(void)self;
+	(void)pipe;
+	return strcmp(version, "SteamUtils010") ||
+			       getenv("XI_STEAM_TEST_NO_UTILS") ?
+		       NULL :
+		       &utils_object;
+}
+
+static void *get_apps(void *self, int user, int pipe, const char *version)
+{
+	(void)self;
+	(void)user;
+	(void)pipe;
+	return strcmp(version, "STEAMAPPS_INTERFACE_VERSION008") ||
+			       getenv("XI_STEAM_TEST_NO_APPS") ?
+		       NULL :
+		       &apps_object;
+}
+
+static void *client_table[24] = {
+	[0] = create_pipe,	[1] = release_pipe, [2] = connect_user,
+	[4] = release_user,	[9] = get_utils,    [15] = get_apps,
+	[23] = shutdown_client,
+};
+static void *client_object = client_table;
+
+__declspec(dllexport) void *CreateInterface(const char *version, int *result)
+{
+	(void)result;
+	return strcmp(version, "SteamClient020") ||
+			       getenv("XI_STEAM_TEST_NO_CLIENT") ?
+		       NULL :
+		       &client_object;
+}
+
+struct callback {
+	int user, id;
+	void *data;
+	int size;
+};
+
+#ifdef XI_STEAM_TEST_MISSING_EXPORT
+#define Steam_BGetCallback MissingCallback
 #endif
+__declspec(dllexport) bool
+Steam_BGetCallback(int pipe, struct callback *message, int *ignored)
+{
+	static int pending;
+	(void)pipe;
+	(void)ignored;
+	fail_at("callbacks");
+	if (pending && !getenv("XI_STEAM_TEST_FLOOD")) {
+		pending = 0;
+		return false;
+	}
+	pending = 1;
+	record("callbacks");
+	memset(message, 0, sizeof *message);
+	message->id = getenv("XI_STEAM_TEST_DISCONNECT") ? 103 : 304;
+	return true;
+}
+
+__declspec(dllexport) bool Steam_FreeLastCallback(int pipe)
+{
+	(void)pipe;
+	record("free_callback");
+	return true;
+}
+
+__declspec(dllexport) void Steam_ReleaseThreadLocalMemory(int exit_thread)
+{
+	(void)exit_thread;
+}
